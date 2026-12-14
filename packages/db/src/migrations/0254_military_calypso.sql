@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 CREATE INDEX IF NOT EXISTS "heartbeat_runs_execution_status_delivery_idx" ON "heartbeat_runs" USING btree ("execution_status_delivery_id") WHERE "heartbeat_runs"."execution_status_delivery_id" is not null;--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "heartbeat_runs_execution_control_deadline_idx" ON "heartbeat_runs" USING btree ("execution_control_deadline_at") WHERE "heartbeat_runs"."execution_control_deadline_at" is not null;--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "native_run_finalizations_control_deadline_idx" ON "native_run_finalizations" USING btree ("control_deadline_at") WHERE "native_run_finalizations"."control_deadline_at" is not null;

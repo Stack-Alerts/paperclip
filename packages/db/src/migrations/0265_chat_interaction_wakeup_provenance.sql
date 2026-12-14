@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- 0251 was originally deployed as 0245. Its SQL bytes must remain unchanged:
 -- migration history recognizes that deployed repair by hash. Correct only its
 -- stored provenance here, without replaying duplicate retirement or rekeying.

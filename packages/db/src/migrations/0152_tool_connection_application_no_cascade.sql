@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Harden DELETE /tool-applications/:applicationId against concurrent connection creation.
 -- The tool_connections.application_id FK was ON DELETE CASCADE, so a connection created in
 -- the gap between the endpoint's "any connections?" pre-check and its DELETE could be silently

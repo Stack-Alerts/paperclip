@@ -1,1 +1,2 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 CREATE INDEX IF NOT EXISTS "status_card_updates_generation_issue_idx" ON "status_card_updates" USING btree ("generation_issue_id");

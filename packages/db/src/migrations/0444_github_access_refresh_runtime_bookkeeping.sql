@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- A GitHub access refresh (scheduled health checks and continuity renewal)
 -- rewrites the grant's access fence, refresh time, and webhook binding debt even
 -- when the installation and repository view is unchanged. Those fields are

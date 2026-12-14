@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 CREATE INDEX IF NOT EXISTS "agents_remove_model_profiles_idx"
 	ON "agents" USING btree ("id")
 	WHERE "runtime_config" ? 'modelProfiles';--> statement-breakpoint

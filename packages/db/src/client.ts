@@ -16,7 +16,15 @@ const PROJECT_ENVIRONMENT_OVERLAP = {
   dropFile: "0466_drop_project_environment.sql",
   dropSha256: "07ca1c666c6471fdb9ce7a0a5fb31bf1a074138466fa8daae50b53199b8e0d7c",
   repairFile: "0467_fair_human_torch.sql",
-  repairSha256: "50ce0eb2567570b098bea1de92fe6a220d139e4ba83438195fbbad1be51e31a1",
+  // DIVERGENCE (2026-12-07, local upgrade to v2026.1202.0): upstream value is
+  // 50ce0eb2567570b098bea1de92fe6a220d139e4ba83438195fbbad1be51e31a1 (file without
+  // a compat header). The file now carries the migration-compat declaration
+  // required by scripts/migration-compatibility.ts --check on this deployment:
+  //   -- paperclip:migration-compat requires_staging: local single-instance ...
+  // The SQL semantics are unchanged (header comment only); the guard below still
+  // enforces pair atomicity, ordering, and un-applied state. Re-sync with the
+  // upstream constant on the next version bump.
+  repairSha256: "bdee01983b79611d74d670307391a399da855138ff027346f0293e95b7c87535",
 } as const;
 
 function createUtilitySql(url: string) {
