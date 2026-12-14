@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 ALTER TABLE "execution_admissions" ADD COLUMN IF NOT EXISTS "admitted_project_ids" uuid[];--> statement-breakpoint
 -- Unsettled charges are still the complete admitted set. Settled rows already lost theirs and stay unknown (null).
 UPDATE "execution_admissions" AS "admission" SET "admitted_project_ids" = coalesce((

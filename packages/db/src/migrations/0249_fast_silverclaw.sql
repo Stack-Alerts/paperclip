@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Idempotent for workspaces that applied the pre-rebase review migrations.
 CREATE TABLE IF NOT EXISTS "tool_action_deliveries" (
 	"action_request_id" uuid PRIMARY KEY NOT NULL,

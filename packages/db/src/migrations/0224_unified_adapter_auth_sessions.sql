@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Extend "adapter_auth_sessions" to hold both login flows. The migration adds
 -- the public session id and the claim marker, and it re-scopes the active
 -- credential slot to company + owner + adapter. The migration copies no rows

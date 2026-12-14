@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 CREATE UNIQUE INDEX "chat_endpoints_live_global_app_bot_external_uq" ON "chat_endpoints" USING btree ("provider","bot_external_id") WHERE "chat_endpoints"."provider" in ('github', 'microsoft-teams')
           and "chat_endpoints"."status" in ('verifying', 'active', 'paused', 'attention')
           and "chat_endpoints"."bot_external_id" is not null;

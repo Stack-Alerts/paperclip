@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Drop the two retired per-company settings. "brand_color" only tinted the
 -- generated company icon, which now always derives its hue from the company
 -- name, and "attachment_max_bytes" duplicated the deployment-level

@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Preserve values while upgrading exact accounting. Additions are replay-safe.
 CREATE TABLE IF NOT EXISTS "accounting_runtime_baselines" (
 	"agent_id" uuid PRIMARY KEY NOT NULL,

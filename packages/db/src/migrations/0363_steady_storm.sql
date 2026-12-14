@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Earlier feature checkouts may already have applied the original 0355 case
 -- foundation. Its table and routing changes committed atomically, so retain that
 -- existing schema and history instead of replaying CREATE/ADD statements.

@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- The old partial index does not cover interaction:* keys, so this is
 -- necessarily one prefix scan of agent_wakeup_requests. Drizzle applies the
 -- migration transactionally: writers cannot observe the repair without the

@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "agent_wakeup_requests_task_retry_idempotency_uq" ON "agent_wakeup_requests" USING btree ("company_id","idempotency_key") WHERE "agent_wakeup_requests"."idempotency_key" LIKE 'task-retry:%';--> statement-breakpoint
 CREATE INDEX CONCURRENTLY IF NOT EXISTS "environment_leases_retained_recovery_adoption_idx" ON "environment_leases" USING btree ("heartbeat_run_id") WHERE "environment_leases"."lease_policy" = 'retain_on_failure'
         and "environment_leases"."heartbeat_run_id" is not null

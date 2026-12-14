@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Better Auth 1.7 added a required "issuer" field to its `account` model: the
 -- account namespace that pairs with "account_id" as the stable provider-side
 -- key. Sign-up writes it, sign-in matches on it, and the Drizzle adapter

@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Safe to replay after an interrupted or previously applied development migration.
 CREATE TABLE IF NOT EXISTS "email_endpoints" (
 	"endpoint_id" uuid PRIMARY KEY NOT NULL,

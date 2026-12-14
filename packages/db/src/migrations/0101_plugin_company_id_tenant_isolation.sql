@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 DROP INDEX "plugin_entities_external_idx";--> statement-breakpoint
 ALTER TABLE "plugin_entities" ADD COLUMN "company_id" uuid;--> statement-breakpoint
 ALTER TABLE "plugin_job_runs" ADD COLUMN "company_id" uuid;--> statement-breakpoint

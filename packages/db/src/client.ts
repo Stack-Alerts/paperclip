@@ -14,7 +14,13 @@ const DRIZZLE_MIGRATIONS_TABLE = "__drizzle_migrations";
 const MIGRATIONS_JOURNAL_JSON = fileURLToPath(new URL("./migrations/meta/_journal.json", import.meta.url));
 const PROJECT_ENVIRONMENT_OVERLAP = {
   dropFile: "0466_drop_project_environment.sql",
-  dropSha256: "07ca1c666c6471fdb9ce7a0a5fb31bf1a074138466fa8daae50b53199b8e0d7c",
+  // DIVERGENCE (2026-12-14, local upgrade to v2026.1207.0): upstream value is
+  // 07ca1c666c6471fdb9ce7a0a5fb31bf1a074138466fa8daae50b53199b8e0d7c (file without
+  // a compat header). The file now carries the migration-compat declaration
+  // required by `pnpm --filter @paperclipai/db check:migrations` on this
+  // single-instance deployment; the SQL semantics are unchanged (header comment
+  // only). Re-sync with the upstream constant on the next version bump.
+  dropSha256: "5f379f39b17593fea42a24c86097d8d155b764c75f134637fd0422af6c3a1042",
   repairFile: "0467_fair_human_torch.sql",
   // DIVERGENCE (2026-12-07, local upgrade to v2026.1202.0): upstream value is
   // 50ce0eb2567570b098bea1de92fe6a220d139e4ba83438195fbbad1be51e31a1 (file without

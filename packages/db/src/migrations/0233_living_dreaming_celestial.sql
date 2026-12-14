@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 ALTER TABLE "connection_grants" ADD COLUMN IF NOT EXISTS "external_credential" jsonb;--> statement-breakpoint
 ALTER TABLE "tool_connections" ADD COLUMN IF NOT EXISTS "credential_source" text DEFAULT 'paperclip_vault' NOT NULL;--> statement-breakpoint
 ALTER TABLE "tool_connections" ADD COLUMN IF NOT EXISTS "external_credential" jsonb;--> statement-breakpoint

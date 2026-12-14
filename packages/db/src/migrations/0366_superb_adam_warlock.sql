@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- Replayed upgrades must also accept rows already using terminal handoffs.
 ALTER TABLE "case_handoffs" DROP CONSTRAINT IF EXISTS "case_handoffs_destination_check";
 --> statement-breakpoint

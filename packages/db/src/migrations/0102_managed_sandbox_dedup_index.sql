@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: local single-instance deployment (paperclip-btcaaaaa-main, embedded Postgres, loopback-only); upgrade is applied during a controlled service-stop window so the previous release never runs concurrently with this migration and no concurrent writers exist
 -- One-shot dedup of any pre-existing managed sandbox rows duplicated per company.
 -- Keeps the oldest row per (company_id) where driver='sandbox' AND metadata.managedByPaperclip is true.
 -- Scoped to Paperclip-managed rows only: tenant-created sandbox envs (without the marker) are untouched.
