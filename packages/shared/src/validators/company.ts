@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   COMPANY_STATUSES,
+  CLOSURE_GATE_FIX_SHA_MODES,
+  CLOSURE_GATE_KIND_TOKENS,
   ISSUE_THREAD_INTERACTION_RESOLVER_POLICIES,
 } from "../constants.js";
 import { objectWithoutDefaults } from "./partial.js";
@@ -43,6 +45,10 @@ export const updateCompanySchema = objectWithoutDefaults(
       // stops in the Company view only.
       budgetOwnerUserId: z.string().min(1).nullable().optional(),
       requireBoardApprovalForNewAgents: z.boolean().optional(),
+      // BTCAAAAA-41624 closure gate: verification mode for agent done-transitions.
+      closureGateFixSha: z.enum(CLOSURE_GATE_FIX_SHA_MODES).optional(),
+      // Per-company no-code escape-hatch allowlist; empty means default-deny.
+      closureGateNoCodeKinds: z.array(z.enum(CLOSURE_GATE_KIND_TOKENS)).optional(),
       interactionResolverGovernance: interactionResolverGovernanceSchema.optional(),
       feedbackDataSharingEnabled: z.boolean().optional(),
       feedbackDataSharingConsentAt: z.coerce.date().nullable().optional(),
