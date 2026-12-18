@@ -144,7 +144,7 @@ config from the host's stored config.
 ```sh
 # from the repo root
 pnpm --filter @paperclipai/plugin-git-merges build
-pnpm paperclipai plugin install ./packages/plugins/plugin-git-merges
+npx paperclipai plugin install ./packages/plugins/plugin-git-merges
 ```
 
 Or, once this repo is published, install the plugin from the Paperclip
