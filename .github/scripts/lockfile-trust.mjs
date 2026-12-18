@@ -11,6 +11,10 @@
  * workflow writes it. After a verified Dependabot lockfile merges, the refresh workflow renews
  * the proof for it.
  *
+ * One content-bound exception admits the exact fork-local proof for the CTO-approved lock
+ * (BTCAAAAA-42403): it never changes a lockfile and accepts only the three proof/pin files
+ * with the exact admitted lock, proof hashes, and refreshed SDK lock pin at the PR head.
+ *
  * Keep this file free of imports outside node:*. The PR policy job runs the copy from the current
  * base-branch tip, so a pull request cannot rewrite the check that judges it.
  *
@@ -35,6 +39,21 @@ export const PROVIDER_LOCKFILES = [
 ];
 export const LOCKFILES = [LOCKFILE, ...PROVIDER_LOCKFILES];
 export const REPORT_LOCK_FILES = ['tests/runner-e2e/report-lock.json', 'tests/runner-e2e/report-lock.patch'];
+// One-time, content-bound admission recorded by CTO decision BTCAAAAA-42403 for the
+// fork-local workspace-plugin lock added by c031d2bb35. Do not widen these hashes.
+export const FORK_LOCAL_PROOF_ADMISSION = Object.freeze({
+  lockSha256: '073abd6823d9320823bf8b88fdbe330ee38fc4b9b18158fb29f4b07dc173b583',
+  inputSha256: 'd44e2238d0db22352b3fc884c409a47cd769b83ecec2ac5288ac1bc9ddea5eb3',
+  patchSha256: '85a3adf9b363d0c18803b9829a6d22d058d576702b00522c50f3f5eb1cb4f568',
+  reportLockPath: 'tests/runner-e2e/report-lock.json',
+  reportLockPatchPath: 'tests/runner-e2e/report-lock.patch',
+  sdkPublicInputsPath: 'tests/runner-e2e/source-sdk-public-inputs.json',
+});
+export const FORK_LOCAL_PROOF_FILES = Object.freeze([
+  FORK_LOCAL_PROOF_ADMISSION.reportLockPath,
+  FORK_LOCAL_PROOF_ADMISSION.reportLockPatchPath,
+  FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath,
+]);
 export const DEPENDABOT_LOGIN = 'dependabot[bot]';
 export const REFRESH_BRANCH = 'chore/refresh-lockfile';
 export const REFRESH_PR_AUTHOR = 'github-actions[bot]';
@@ -68,13 +87,70 @@ export function findDependabotLockCommit({ lockBlob, commits, lockBlobAt }) {
   return null;
 }
 
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const gitBlobSha1 = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+/**
+ * Verify the exact fork-local reporting-lock proof admitted by BTCAAAAA-42403 from the
+ * PR-head bytes. Any missing, stale, or different byte fails closed.
+ * @returns {{ allowed: boolean, reason: string }}
+ */
+export function verifyForkLocalProofAdmission({ lockBytes, reportLockBytes, patchBytes, sdkPublicInputsBytes } = {}) {
+  const reject = (reason) => ({ allowed: false, reason });
+  if (!Buffer.isBuffer(lockBytes)) return reject(`Fork-local proof admission requires ${LOCKFILE} at the pull request head.`);
+  if (!Buffer.isBuffer(reportLockBytes)) return reject(`Fork-local proof admission requires ${FORK_LOCAL_PROOF_ADMISSION.reportLockPath} at the pull request head.`);
+  if (!Buffer.isBuffer(patchBytes)) return reject(`Fork-local proof admission requires ${FORK_LOCAL_PROOF_ADMISSION.reportLockPatchPath} at the pull request head.`);
+  if (!Buffer.isBuffer(sdkPublicInputsBytes)) return reject(`Fork-local proof admission requires ${FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath} at the pull request head.`);
+  if (sha256(lockBytes) !== FORK_LOCAL_PROOF_ADMISSION.lockSha256) {
+    return reject(`Fork-local proof admission only covers ${LOCKFILE} sha256 ${FORK_LOCAL_PROOF_ADMISSION.lockSha256}.`);
+  }
+  let proof;
+  try { proof = JSON.parse(reportLockBytes.toString('utf8')); } catch {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.reportLockPath} is not valid JSON.`);
+  }
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof)) {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.reportLockPath} must be a JSON object.`);
+  }
+  const expectedProofHashes = {
+    inputSha256: FORK_LOCAL_PROOF_ADMISSION.inputSha256,
+    outputSha256: FORK_LOCAL_PROOF_ADMISSION.lockSha256,
+    patchSha256: FORK_LOCAL_PROOF_ADMISSION.patchSha256,
+  };
+  for (const [field, expected] of Object.entries(expectedProofHashes)) {
+    if (proof[field] !== expected) {
+      return reject(`${FORK_LOCAL_PROOF_ADMISSION.reportLockPath} ${field} does not match the admitted BTCAAAAA-42403 proof.`);
+    }
+  }
+  if (sha256(patchBytes) !== FORK_LOCAL_PROOF_ADMISSION.patchSha256) {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.reportLockPatchPath} sha256 does not match the admitted BTCAAAAA-42403 proof.`);
+  }
+  let sdkInputs;
+  try { sdkInputs = JSON.parse(sdkPublicInputsBytes.toString('utf8')); } catch {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath} is not valid JSON.`);
+  }
+  if (!sdkInputs || typeof sdkInputs !== 'object' || Array.isArray(sdkInputs)) {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath} must be a JSON object.`);
+  }
+  if (sdkInputs.lockSha256 !== FORK_LOCAL_PROOF_ADMISSION.lockSha256) {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath} lockSha256 is not the refreshed BTCAAAAA-42403 lock pin.`);
+  }
+  if (sdkInputs.inputs?.[LOCKFILE] !== gitBlobSha1(lockBytes)) {
+    return reject(`${FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath} ${LOCKFILE} pin is not refreshed for the admitted lock.`);
+  }
+  return {
+    allowed: true,
+    reason: `Admitted the content-bound fork-local reporting-lock proof for ${LOCKFILE} sha256 ${FORK_LOCAL_PROOF_ADMISSION.lockSha256} (BTCAAAAA-42403).`,
+  };
+}
+
 /**
  * Classify the lock-content change in a pull request.
  * `dependabotLockCommits` maps each changed lockfile to the verified Dependabot commit that holds
- * its exact bytes, or to null.
- * @returns {{ allowed: boolean, writer: 'none' | 'dependabot' | 'refresh-bot', reason: string }}
+ * its exact bytes, or to null. `forkLocalProof` carries the PR-head bytes for the one-time
+ * content-bound BTCAAAAA-42403 admission.
+ * @returns {{ allowed: boolean, writer: 'none' | 'dependabot' | 'refresh-bot' | 'fork-local-proof', reason: string }}
  */
-export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, headRef, dependabotLockCommits = {} }) {
+export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, headRef, dependabotLockCommits = {}, forkLocalProof = null }) {
   const changedLockfiles = LOCKFILES.filter((file) => changedPaths.includes(file));
   const proofChanged = changedPaths.some((file) => REPORT_LOCK_FILES.includes(file));
   if (changedLockfiles.length === 0 && !proofChanged) {
@@ -98,6 +174,15 @@ export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, 
     }
     return { allowed: true, writer: 'dependabot',
       reason: changedLockfiles.map((file) => `${file} matches verified Dependabot commit ${dependabotLockCommits[file]}.`).join(' ') };
+  }
+
+  if (proofChanged && author !== DEPENDABOT_LOGIN && author !== REFRESH_PR_AUTHOR) {
+    const onlyForkLocalProofPaths = changedPaths.length > 0
+      && changedPaths.every((file) => FORK_LOCAL_PROOF_FILES.includes(file));
+    if (changedLockfiles.length === 0 && onlyForkLocalProofPaths && forkLocalProof) {
+      const admission = verifyForkLocalProofAdmission(forkLocalProof);
+      return { allowed: admission.allowed, writer: admission.allowed ? 'fork-local-proof' : 'none', reason: admission.reason };
+    }
   }
 
   const files = [...changedLockfiles, ...REPORT_LOCK_FILES.filter((file) => changedPaths.includes(file))];
@@ -128,6 +213,17 @@ function run(command, args, options = {}) {
 
 function tryRun(command, args) {
   try { return run(command, args); } catch { return null; }
+}
+
+function readHeadBytes(sha, file) {
+  try {
+    return execFileSync('git', ['show', `${sha}:${file}`], {
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return null;
+  }
 }
 
 function ghJsonLines(endpoint, jq) {
@@ -172,9 +268,22 @@ function checkPullRequest() {
     }
   }
 
+  let forkLocalProof = null;
+  const proofChanged = changedPaths.some((file) => REPORT_LOCK_FILES.includes(file));
+  const onlyForkLocalProofPaths = changedPaths.length > 0
+    && changedPaths.every((file) => FORK_LOCAL_PROOF_FILES.includes(file));
+  if (proofChanged && changedLockfiles.length === 0 && onlyForkLocalProofPaths) {
+    forkLocalProof = {
+      lockBytes: readHeadBytes(headSha, LOCKFILE),
+      reportLockBytes: readHeadBytes(headSha, FORK_LOCAL_PROOF_ADMISSION.reportLockPath),
+      patchBytes: readHeadBytes(headSha, FORK_LOCAL_PROOF_ADMISSION.reportLockPatchPath),
+      sdkPublicInputsBytes: readHeadBytes(headSha, FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath),
+    };
+  }
+
   const result = classifyPullRequest({
     changedPaths, author, headRepo: process.env.HEAD_REPO ?? '', baseRepo: repository,
-    headRef: process.env.HEAD_REF ?? '', dependabotLockCommits,
+    headRef: process.env.HEAD_REF ?? '', dependabotLockCommits, forkLocalProof,
   });
   console.log(result.reason);
   writeOutputs({ writer: result.writer });
