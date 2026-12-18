@@ -60,3 +60,13 @@ test('passes when Dependabot changes a sandbox provider lockfile', () => {
   const files = makeFiles(['packages/plugins/sandbox-providers/daytona/package.json', 'packages/plugins/sandbox-providers/daytona/pnpm-lock.yaml']);
   assert.equal(checkLockfile(files, 'dependabot[bot]', 'dependabot/npm_and_yarn/packages/plugins/sandbox-providers/daytona/zod-4.6.6').passed, true);
 });
+
+test('passes the content-bound fork-local proof only when verified for proof-only paths', () => {
+  const proven = ['tests/runner-e2e/report-lock.json', 'tests/runner-e2e/report-lock.patch', 'tests/runner-e2e/source-sdk-public-inputs.json'];
+  assert.equal(checkLockfile(makeFiles(proven), 'someuser', 'fix/bug').passed, false);
+  assert.equal(checkLockfile(makeFiles(proven), 'someuser', 'fix/bug', { forkLocalProofAdmitted: true }).passed, true);
+  assert.equal(checkLockfile(makeFiles([...proven, 'notes.md']), 'someuser', 'fix/bug', { forkLocalProofAdmitted: true }).passed, false);
+  assert.equal(checkLockfile(makeFiles([...proven, 'pnpm-lock.yaml']), 'someuser', 'fix/bug', { forkLocalProofAdmitted: true }).passed, false);
+  assert.equal(checkLockfile(makeFiles(proven), 'dependabot[bot]', 'dependabot/npm_and_yarn/zod', { forkLocalProofAdmitted: true }).passed, false);
+  assert.equal(checkLockfile(makeFiles(proven), 'github-actions[bot]', 'chore/refresh-lockfile', { forkLocalProofAdmitted: true }).passed, true);
+});

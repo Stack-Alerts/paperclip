@@ -18,6 +18,13 @@ import { checkLockfile } from './check-pr-lockfile.mjs';
 import { checkDependencies } from './check-pr-dependencies.mjs';
 import { checkReleaseBootstrap } from './check-pr-release-bootstrap.mjs';
 import { checkCoauthors, fetchAllPullRequestCommits } from './check-pr-coauthors.mjs';
+import {
+  FORK_LOCAL_PROOF_ADMISSION,
+  FORK_LOCAL_PROOF_FILES,
+  LOCKFILES,
+  REPORT_LOCK_FILES,
+  verifyForkLocalProofAdmission,
+} from './lockfile-trust.mjs';
 
 const COMMENT_SIGNATURE = '— commitperclip';
 
@@ -82,6 +89,32 @@ async function upsertComment(token, repo, prNumber, body, existing) {
   }
 }
 
+async function fetchHeadFileBytes(ghFetchFn, token, repo, sha, file) {
+  try {
+    const data = await ghFetchFn(`/repos/${repo}/contents/${file}?ref=${sha}`, token);
+    if (!data || data.encoding !== 'base64' || typeof data.content !== 'string') return null;
+    return Buffer.from(data.content.replace(/\n/g, ''), 'base64');
+  } catch {
+    return null;
+  }
+}
+
+async function forkLocalProofAdmittedForPullRequest(ghFetchFn, token, repo, pr, files) {
+  const changedPaths = files.map((file) => file.filename);
+  if (!changedPaths.some((file) => REPORT_LOCK_FILES.includes(file))) return false;
+  if (changedPaths.length === 0 || !changedPaths.every((file) => FORK_LOCAL_PROOF_FILES.includes(file))) return false;
+  if (LOCKFILES.some((file) => changedPaths.includes(file))) return false;
+  const headSha = pr.head?.sha;
+  if (!/^[a-f0-9]{40}$/.test(headSha ?? '')) return false;
+  const [lockBytes, reportLockBytes, patchBytes, sdkPublicInputsBytes] = await Promise.all([
+    fetchHeadFileBytes(ghFetchFn, token, repo, headSha, LOCKFILES[0]),
+    fetchHeadFileBytes(ghFetchFn, token, repo, headSha, FORK_LOCAL_PROOF_ADMISSION.reportLockPath),
+    fetchHeadFileBytes(ghFetchFn, token, repo, headSha, FORK_LOCAL_PROOF_ADMISSION.reportLockPatchPath),
+    fetchHeadFileBytes(ghFetchFn, token, repo, headSha, FORK_LOCAL_PROOF_ADMISSION.sdkPublicInputsPath),
+  ]);
+  return verifyForkLocalProofAdmission({ lockBytes, reportLockBytes, patchBytes, sdkPublicInputsBytes }).allowed;
+}
+
 async function main() {
   const { GH_TOKEN, GH_REPO, PR_NUMBER, PR_AUTHOR, PR_BRANCH } = process.env;
 
@@ -124,13 +157,14 @@ async function main() {
 
   // Run all quality gates (pure functions run sync, deps check is async)
   const prTitle = pr.title ?? '';
+  const forkLocalProofAdmitted = await forkLocalProofAdmittedForPullRequest(ghFetch, GH_TOKEN, GH_REPO, pr, files);
   const [templateResult, issueResult, dedupResult, testResult, lockfileResult, depsResult, bootstrapResult] =
     await Promise.all([
       Promise.resolve(checkTemplate(prBody)),
       Promise.resolve(checkLinkedIssue(prBody, prTitle)),
       Promise.resolve(checkDedupSearch(prBody, prTitle)),
       Promise.resolve(checkTestCoverage(files, prTitle)),
-      Promise.resolve(checkLockfile(files, author, branch)),
+      Promise.resolve(checkLockfile(files, author, branch, { forkLocalProofAdmitted })),
       checkDependencies(files, GH_TOKEN, GH_REPO, prNumber, pr.base?.ref),
       checkReleaseBootstrap(files, GH_TOKEN, GH_REPO, prNumber, pr.base?.ref),
     ]);
