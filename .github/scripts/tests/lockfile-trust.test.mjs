@@ -201,9 +201,9 @@ function runPrCheck(build, baseFiles = { 'pnpm-lock.yaml': 'lock: base\n', 'pack
 // BTCAAAAA-42403 content-bound fork-local proof fixtures. The admitted patch is the exact
 // upgrade-branch delta from the prior reviewed lock to the fork-local workspace-plugin lock.
 const forkLocalLockBytes = () => readFileSync('pnpm-lock.yaml');
-const forkLocalPatchBytes = () => execFileSync('git', ['diff', 'c031d2bb35^', 'c031d2bb35', '--', 'pnpm-lock.yaml'], {
-  maxBuffer: 16 * 1024 * 1024,
-});
+// Store the admitted patch bytes directly instead of re-running `git diff`:
+// diff formatting is git-version dependent, so regenerating them can drift.
+const forkLocalPatchBytes = () => readFileSync(new URL('./fixtures/fork-local-report-lock.patch', import.meta.url));
 const forkLocalProofBytes = (overrides = {}) => Buffer.from(`${JSON.stringify({
   inputSha256: FORK_LOCAL_PROOF_ADMISSION.inputSha256,
   outputSha256: FORK_LOCAL_PROOF_ADMISSION.lockSha256,
