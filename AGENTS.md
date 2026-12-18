@@ -20,6 +20,7 @@ Read the doc that matches your change before you start:
 | Product behavior or scope | `doc/GOAL.md`, `doc/PRODUCT.md` |
 | Setup, commands, testing, worktrees | `doc/DEVELOPING.md` |
 | Schema, migrations, DB clients | `doc/DATABASE.md` |
+| Issue lifecycle / closure gate | `doc/closure-gate.md` (Fix-SHA enforcement and the no-code escape hatch) |
 | An Apps catalog connection | `doc/connections/CONNECTOR-PLAYBOOK.md` (the canonical connection authoring runbook) |
 | Anything under `ui/` | `DESIGN.md` |
 

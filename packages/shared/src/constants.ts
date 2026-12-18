@@ -1947,3 +1947,53 @@ export const PLUGIN_BRIDGE_ERROR_CODES = [
   "UNKNOWN",
 ] as const;
 export type PluginBridgeErrorCode = (typeof PLUGIN_BRIDGE_ERROR_CODES)[number];
+
+/**
+ * Closure-gate contract constants (BTCAAAAA-41624).
+ *
+ * When a company's `closure_gate_fix_sha` is `"advisory"` or `"enforce"`, an
+ * agent PATCH that moves an issue to `done` must carry verification markers in
+ * the closure comment, otherwise the gate rejects the transition with HTTP 422
+ * (`enforce`) or warns and allows it (`advisory`). See doc/closure-gate.md.
+ */
+
+/** Per-company mode: `"off"` is a no-op, `"advisory"` warns on failure, `"enforce"` blocks. */
+export const CLOSURE_GATE_FIX_SHA_MODES = ["off", "advisory", "enforce"] as const;
+export type ClosureGateFixShaMode = (typeof CLOSURE_GATE_FIX_SHA_MODES)[number];
+export const DEFAULT_CLOSURE_GATE_FIX_SHA_MODE: ClosureGateFixShaMode = "off";
+
+/** Extracts `Fix-SHA: <40-hex>` plus an optional trailing `Fix-Target: <branch>`. */
+export const CLOSURE_GATE_FIX_SHA_LINE_REGEX = /^Fix-SHA:[ \t]*([0-9a-f]{40})[ \t]*(?:\nFix-Target:[ \t]*([^\n]+))?/im;
+
+/** Extracts a `Fix-Repo: <url>` override for the canonical-repo verification. */
+export const CLOSURE_GATE_FIX_REPO_LINE_REGEX = /^[ \t]*Fix-Repo:[ \t]*(\S+)[ \t]*$/im;
+
+/** TTL for cached `git ls-remote` / ancestor fetch results keyed by repo+target. */
+export const CLOSURE_GATE_VERIFY_CACHE_TTL_MS = 60_000;
+
+/**
+ * No-code escape-hatch vocabulary: a closure comment may declare
+ * `Kind: no-code`, `Kind: data-only`, or `Kind: ui-only` instead of a
+ * `Fix-SHA:` line, but only when the issue title carries the matching
+ * `[TAG]` prefix AND the company allowlist (`closure_gate_no_code_kinds`)
+ * permits that kind. An empty allowlist denies every kind (default-deny).
+ */
+export const CLOSURE_GATE_KIND_TOKENS = ["no-code", "data-only", "ui-only"] as const;
+export type ClosureGateKindToken = (typeof CLOSURE_GATE_KIND_TOKENS)[number];
+
+/** Title prefixes the gate recognizes as no-code kinds. Case-insensitive. */
+export const CLOSURE_GATE_TITLE_PREFIX_ALLOWLIST = ["[UI]", "[DATA]", "[GAP]", "[NO-CODE]"] as const;
+
+/** Strict `Kind:` line form — legacy uppercase forms (`Kind: DATA`) are rejected. */
+export const CLOSURE_GATE_KIND_LINE_REGEX = /^[ \t]*Kind:[ \t]*(no-code|data-only|ui-only)[ \t]*$/im;
+
+/** Matches a leading `[TAG]` prefix on an issue title (case-insensitive). */
+export const CLOSURE_GATE_ISSUE_TITLE_KIND_PREFIX_REGEX = /^\s*\[\s*(UI|DATA|GAP|NO-CODE)\s*\]/i;
+
+/** Maps the captured title-prefix tag to its spec kind token. */
+export const CLOSURE_GATE_TITLE_PREFIX_TO_KIND = {
+  ui: "ui-only",
+  data: "data-only",
+  gap: "no-code",
+  "no-code": "no-code",
+} as const satisfies Record<string, ClosureGateKindToken>;
