@@ -1003,7 +1003,7 @@ async function applyPendingMigrationsManually(
             // Older dev schemas can lack a replaced constraint. Preserve the
             // published SQL/hash while allowing the harmless drop to proceed.
             const executable = statement.replace(
-              /^(\s*ALTER TABLE "[^"]+" DROP CONSTRAINT) (?!IF EXISTS\b)/i,
+              /^([ \t]*ALTER TABLE "[^"]+" DROP CONSTRAINT) (?!IF EXISTS\b)/im,
               "$1 IF EXISTS ",
             );
             await sql.unsafe(executable);

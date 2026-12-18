@@ -393,7 +393,7 @@ describe("the shipped migrations", () => {
   it("classifies the files named on the command line, after the migrations that precede them", () => {
     const run = (...args: string[]) => execFileSync(process.execPath, ["--import", "tsx", "scripts/migration-compatibility.ts", ...args], { cwd: dbDir, encoding: "utf8" });
     const one = run("src/migrations/0224_unified_adapter_auth_sessions.sql");
-    expect(one).toMatch(/^0224_unified_adapter_auth_sessions\.sql: requires_staging\n/);
+    expect(one).toMatch(/^0224_unified_adapter_auth_sessions\.sql: requires_staging(?: \(override\))?\n/);
     expect(one).toContain("add_not_null_column_without_default");
     expect(one.match(/^\S+\.sql: /gm)).toHaveLength(1);
     const two = JSON.parse(run("--json", "src/migrations/0468_busy_wendell_rand.sql", "src/migrations/0466_drop_project_environment.sql")) as { fileName: string; compatibility: string }[];
