@@ -1946,6 +1946,9 @@ jobs:
         env:
           CI_PLAN: ${{ needs.gate.outputs.plan }}
           PAPERCLIP_E2E_SKIP_LLM: "true"
+          # The live announcement feed is an external dependency; specs that
+          # exercise announcements mock /api/announcements/current themselves.
+          PAPERCLIP_ANNOUNCEMENTS_ENABLED: "false"
           PAPERCLIP_PLAYWRIGHT_CHANNEL: "chrome"
           PAPERCLIP_E2E_SKIP_UI_BUILD: ${{ steps.e2e_ui_dist.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
