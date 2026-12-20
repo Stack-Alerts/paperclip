@@ -81,7 +81,7 @@ a `Kind:` marker when **all three** conditions hold:
    the strict regex rejects legacy uppercase spellings like `Kind: DATA`).
 2. The issue title starts with a matching tag from the prefix allowlist
    (`[UI]`, `[DATA]`, `[GAP]`, `[NO-CODE]`, case-insensitive), mapped as
-   `[UI] → ui-only`, `[DATA]/[GAP] → data-only`, `[NO-CODE] → no-code`.
+   `[UI] → ui-only`, `[DATA] → data-only`, `[GAP]/[NO-CODE] → no-code`.
 3. That kind appears in the company's `closure_gate_no_code_kinds` allowlist.
 
 A title prefix without a matching `Kind:` line, a `Kind:` line that
