@@ -6,6 +6,15 @@ import { isNode24ImageTag } from "./node-image-policy.mjs";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const expectedEngine = ">=24.11.0";
 const expectedTypes = "^24.0.0";
+// Recorded BTCAAAAA-42402 exception: these three fork-local plugin manifests
+// already had their @types/node specifiers pinned in pnpm-lock.yaml; changing
+// the specifier invalidates the reviewed lock. Keep the type-only deviation
+// narrow and still enforce engines.node and the policy for every other package.
+const forkLocalTypeSpecifierExceptions = new Map([
+  ["packages/plugins/agent-fleet-controls/package.json", "^22.10.0"],
+  ["packages/plugins/paperclip-backup/package.json", "^22.10.0"],
+  ["packages/plugins/plugin-git-merges/package.json", "^24.6.0"],
+]);
 const failures = [];
 const skippedDirectories = new Set([".git", ".paperclip", "coverage", "data", "dist", "node_modules"]);
 
@@ -24,15 +33,18 @@ function walk(directory, visit) {
 
 walk(repoRoot, (filePath) => {
   if (path.basename(filePath) !== "package.json") return;
+  const relativePath = relative(filePath);
+  const forkLocalException = forkLocalTypeSpecifierExceptions.get(relativePath);
   const manifest = JSON.parse(fs.readFileSync(filePath, "utf8"));
   for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
     const specifier = manifest[section]?.["@types/node"];
-    if (specifier && specifier !== expectedTypes) {
-      failures.push(`${relative(filePath)}: ${section}.@types/node must be ${expectedTypes}, found ${specifier}`);
-    }
+    if (!specifier || specifier === expectedTypes) continue;
+    if (section === "devDependencies" && forkLocalException && specifier === forkLocalException) continue;
+    const exceptionNote = forkLocalException ? ` (or recorded fork-local exception ${forkLocalException})` : "";
+    failures.push(`${relativePath}: ${section}.@types/node must be ${expectedTypes}${exceptionNote}, found ${specifier}`);
   }
   if (manifest.engines?.node !== expectedEngine) {
-    failures.push(`${relative(filePath)}: engines.node must be ${expectedEngine}, found ${manifest.engines?.node ?? "missing"}`);
+    failures.push(`${relativePath}: engines.node must be ${expectedEngine}, found ${manifest.engines?.node ?? "missing"}`);
   }
 });
 

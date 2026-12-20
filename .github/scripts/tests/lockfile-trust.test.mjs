@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,10 +9,12 @@ import {
   classifyPullRequest,
   findDependabotLockCommit,
   findMergedDependabotPull,
+  FORK_LOCAL_PROOF_ADMISSION,
   isDependabotCommit,
   isGitHubSignedCommit,
   LOCKFILES,
   PROVIDER_LOCKFILES,
+  verifyForkLocalProofAdmission,
 } from '../lockfile-trust.mjs';
 
 const repo = 'paperclipai/paperclip';
@@ -161,7 +164,7 @@ test('trusts only merge commits that GitHub created and signed', () => {
 });
 
 // Run the `pr` command against a real git history, with a stub `gh` that lists the PR commits.
-function runPrCheck(build) {
+function runPrCheck(build, baseFiles = { 'pnpm-lock.yaml': 'lock: base\n', 'package.json': '{}\n' }) {
   const root = mkdtempSync(path.join(tmpdir(), 'lockfile-trust-'));
   try {
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
@@ -175,8 +178,8 @@ function runPrCheck(build) {
       return git('rev-parse', 'HEAD');
     };
     git('init', '-q');
-    const baseSha = commit('base', { 'pnpm-lock.yaml': 'lock: base\n', 'package.json': '{}\n' });
-    const { author, commits } = build(commit);
+    const baseSha = commit('base', baseFiles);
+    const { author, commits } = build(commit, root);
     const bin = path.join(root, '.bin');
     execFileSync('mkdir', [bin]);
     writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nprintf "%s\\n" "$GH_STUB_OUTPUT"\n');
@@ -194,6 +197,150 @@ function runPrCheck(build) {
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+// BTCAAAAA-42403 content-bound fork-local proof fixtures. The admitted patch is the exact
+// upgrade-branch delta from the prior reviewed lock to the fork-local workspace-plugin lock.
+const forkLocalLockBytes = () => readFileSync('pnpm-lock.yaml');
+// Store the admitted patch bytes directly instead of re-running `git diff`:
+// diff formatting is git-version dependent, so regenerating them can drift.
+const forkLocalPatchBytes = () => readFileSync(new URL('./fixtures/fork-local-report-lock.patch', import.meta.url));
+const forkLocalProofBytes = (overrides = {}) => Buffer.from(`${JSON.stringify({
+  inputSha256: FORK_LOCAL_PROOF_ADMISSION.inputSha256,
+  outputSha256: FORK_LOCAL_PROOF_ADMISSION.lockSha256,
+  patchSha256: FORK_LOCAL_PROOF_ADMISSION.patchSha256,
+  basis: 'Admitted by CTO decision BTCAAAAA-42403 for the fork-local workspace-plugin lock.',
+  ...overrides,
+}, null, 2)}\n`);
+const forkLocalSdkInputsBytes = (lockBytes = forkLocalLockBytes(), overrides = {}) => {
+  const blob = createHash('sha1').update(`blob ${lockBytes.length}\0`).update(lockBytes).digest('hex');
+  return Buffer.from(`${JSON.stringify({
+    lockSha256: FORK_LOCAL_PROOF_ADMISSION.lockSha256,
+    inputs: { 'pnpm-lock.yaml': blob },
+    ...overrides,
+  }, null, 2)}\n`);
+};
+const forkLocalBaseFiles = (lockBytes = forkLocalLockBytes()) => ({
+  'pnpm-lock.yaml': lockBytes,
+  'tests/runner-e2e/report-lock.json': '{"old":true}\n',
+  'tests/runner-e2e/report-lock.patch': 'old patch\n',
+  'tests/runner-e2e/source-sdk-public-inputs.json': '{"old":true}\n',
+});
+const commitForkLocalProof = (commit, author, overrides = {}) => {
+  const lockBytes = overrides.lockBytes ?? forkLocalLockBytes();
+  return commit(author, {
+    'tests/runner-e2e/report-lock.json': forkLocalProofBytes(overrides.proof),
+    'tests/runner-e2e/report-lock.patch': overrides.patch ?? forkLocalPatchBytes(),
+    'tests/runner-e2e/source-sdk-public-inputs.json': forkLocalSdkInputsBytes(lockBytes, overrides.sdk),
+    ...(overrides.extraFiles ?? {}),
+  });
+};
+
+test('verifies the exact fork-local proof bytes and rejects any drift', () => {
+  const lockBytes = forkLocalLockBytes();
+  const admitted = {
+    lockBytes,
+    reportLockBytes: forkLocalProofBytes(),
+    patchBytes: forkLocalPatchBytes(),
+    sdkPublicInputsBytes: forkLocalSdkInputsBytes(lockBytes),
+  };
+  assert.equal(createHash('sha256').update(admitted.patchBytes).digest('hex'), FORK_LOCAL_PROOF_ADMISSION.patchSha256);
+  assert.equal(verifyForkLocalProofAdmission(admitted).allowed, true);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, lockBytes: Buffer.from('lock: another\n') }).allowed, false);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, reportLockBytes: null }).allowed, false);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, reportLockBytes: forkLocalProofBytes({ inputSha256: '0'.repeat(64) }) }).allowed, false);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, reportLockBytes: forkLocalProofBytes({ patchSha256: undefined }) }).allowed, false);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, patchBytes: Buffer.concat([admitted.patchBytes, Buffer.from('\n')]) }).allowed, false);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, sdkPublicInputsBytes: forkLocalSdkInputsBytes(lockBytes, { lockSha256: FORK_LOCAL_PROOF_ADMISSION.inputSha256 }) }).allowed, false);
+  assert.equal(verifyForkLocalProofAdmission({ ...admitted, sdkPublicInputsBytes: forkLocalSdkInputsBytes(lockBytes, { inputs: { 'pnpm-lock.yaml': '0'.repeat(40) } }) }).allowed, false);
+});
+
+test('pr command admits the exact content-bound fork-local reporting-lock proof', () => {
+  const result = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+    commitForkLocalProof(commit, 'someuser');
+    return { author: 'someuser', commits: [] };
+  }, forkLocalBaseFiles());
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.output, /^writer=fork-local-proof$/m);
+  assert.match(result.stdout, /BTCAAAAA-42403/);
+});
+
+test('pr command rejects the fork-local proof when the lock is another SHA', () => {
+  const otherLock = Buffer.from('lock: another\n');
+  const result = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), otherLock);
+    commitForkLocalProof(commit, 'someuser', { lockBytes: otherLock });
+    return { author: 'someuser', commits: [] };
+  }, forkLocalBaseFiles(otherLock));
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.output, /^writer=none$/m);
+  assert.match(result.stdout, /only covers pnpm-lock\.yaml sha256/);
+});
+
+test('pr command rejects the fork-local proof when pnpm-lock.yaml is also changed', () => {
+  const result = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+    commitForkLocalProof(commit, 'someuser', { extraFiles: { 'pnpm-lock.yaml': 'lock: changed\n' } });
+    return { author: 'someuser', commits: [] };
+  }, forkLocalBaseFiles());
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.output, /^writer=none$/m);
+  assert.match(result.stdout, /Do not commit pnpm-lock\.yaml/);
+});
+
+test('pr command rejects the fork-local proof when a proof hash is missing or wrong', () => {
+  for (const proof of [{ inputSha256: '0'.repeat(64) }, { outputSha256: undefined }, { patchSha256: '0'.repeat(64) }]) {
+    const result = runPrCheck((commit, root) => {
+      writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+      commitForkLocalProof(commit, 'someuser', { proof });
+      return { author: 'someuser', commits: [] };
+    }, forkLocalBaseFiles());
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.output, /^writer=none$/m);
+    assert.match(result.stdout, /report-lock\.json .* does not match/);
+  }
+
+  const wrongPatch = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+    commitForkLocalProof(commit, 'someuser', { patch: Buffer.concat([forkLocalPatchBytes(), Buffer.from('\n')]) });
+    return { author: 'someuser', commits: [] };
+  }, forkLocalBaseFiles());
+  assert.equal(wrongPatch.status, 1, wrongPatch.stdout);
+  assert.match(wrongPatch.output, /^writer=none$/m);
+  assert.match(wrongPatch.stdout, /report-lock\.patch sha256 does not match/);
+});
+
+test('pr command rejects the fork-local proof when an extra path changes', () => {
+  const result = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+    commitForkLocalProof(commit, 'someuser', { extraFiles: { 'notes.md': 'extra\n' } });
+    return { author: 'someuser', commits: [] };
+  }, forkLocalBaseFiles());
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.output, /^writer=none$/m);
+  assert.match(result.stdout, /Do not commit/);
+});
+
+test('pr command rejects the fork-local proof when the SDK lock pin is not refreshed', () => {
+  const result = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+    commitForkLocalProof(commit, 'someuser', { sdk: { lockSha256: FORK_LOCAL_PROOF_ADMISSION.inputSha256 } });
+    return { author: 'someuser', commits: [] };
+  }, forkLocalBaseFiles());
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.output, /^writer=none$/m);
+  assert.match(result.stdout, /source-sdk-public-inputs\.json lockSha256 is not the refreshed/);
+});
+
+test('pr command keeps Dependabot proof-only changes blocked even with admitted content', () => {
+  const result = runPrCheck((commit, root) => {
+    writeFileSync(path.join(root, 'pnpm-lock.yaml'), forkLocalLockBytes());
+    commitForkLocalProof(commit, 'dependabot[bot]');
+    return { author: 'dependabot[bot]', commits: [] };
+  }, forkLocalBaseFiles());
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /Dependabot pull requests must not change/);
+});
 
 test('pr command admits a Dependabot lockfile after a later non-lockfile commit', () => {
   const result = runPrCheck((commit) => {
