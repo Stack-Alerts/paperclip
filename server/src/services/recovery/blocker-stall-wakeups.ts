@@ -394,9 +394,10 @@ export async function wakeWaitersOfStalledIssues(db: Db, enqueueWakeup: BlockerS
             allowRunCoalescing: false,
             issueStateGuard: { statuses: WAKEABLE_WAITER_STATUSES, assigneeAgentId: waiter.assigneeAgentId! },
           });
-          // Null is a normal deferral (for example wake-on-demand disabled): no
-          // wake row exists yet, so a later sweep tries again.
-          if (!wake) { result.deferred += 1; continue; }
+          // Null is a normal deferral (for example wake-on-demand disabled or
+          // the agent's daily cap is exhausted): no run starts, so bound the
+          // next attempt instead of retrying on every sweep.
+          if (!wake) { result.deferred += 1; retryAt(Date.now() + REFUSED_WAKE_RETRY_MS); continue; }
           await logActivity(db, {
             companyId: stall.companyId, actorType: "system", actorId: "issue-blocker-stall",
             action: "issue.blocker_stalled_wake", entityType: "issue", entityId: waiter.id,
