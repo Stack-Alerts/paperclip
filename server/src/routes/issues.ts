@@ -318,6 +318,12 @@ import {
   unauthorized,
   unprocessable,
 } from "../errors.js";
+import {
+  createClosureGate,
+  fetchAndVerifyAncestor,
+  throwIfClosureGateRejected,
+  verifyFixShaLocally,
+} from "../services/closure-gate.js";
 import { privateJsonEtag } from "../middleware/private-json-etag.js";
 import { createRequestPromiseMemo } from "../lib/request-promise-memo.js";
 import {
@@ -3784,6 +3790,11 @@ export function issueRoutes(
     opts.recoveryActionEnqueueWakeup ?? heartbeat.wakeup;
   const feedback = feedbackService(db);
   const companiesSvc = companyService(db);
+  const closureGateSvc = createClosureGate({
+    logger,
+    localVerifyImpl: verifyFixShaLocally,
+    ancestorFetchImpl: fetchAndVerifyAncestor,
+  });
   let searchSvc = opts.searchService ?? null;
   const getSearchService = () => {
     searchSvc ??= companySearchService(db);
@@ -15810,6 +15821,90 @@ export function issueRoutes(
           incomingCommentSchemaBlocks: rawCandidateCommentSchemaBlocks,
         });
       }
+
+      // CAR-214 / BTCAAAAA-41624: Fix-SHA closure-gate routine. When this
+      // PATCH is closing the issue (status: "done") and the actor is an
+      // agent, require a verifiable Fix-SHA line in the closure comment (or
+      // an allowlisted no-code Kind marker), per doc/closure-gate.md.
+      if (updateFields.status === "done" && existing.status !== "done") {
+        const gateCompany = await companiesSvc.getById(existing.companyId);
+        const companyMode = (gateCompany?.closureGateFixSha ?? "off") as
+          | "off"
+          | "advisory"
+          | "enforce";
+        let gateFallbackCommentBody: string | null = null;
+        if (typeof commentBody !== "string" || commentBody.length === 0) {
+          try {
+            const recent = await svc.listComments(existing.id, { order: "desc", limit: 1 });
+            gateFallbackCommentBody = recent[0]?.body ?? null;
+          } catch (err) {
+            logger.warn(
+              { err, issueId: existing.id },
+              "closure-gate: failed to load most recent comment for Fix-SHA fallback",
+            );
+          }
+        }
+        const resolveRepoUrl = async () => {
+          if (!existing.executionWorkspaceId) return null;
+          try {
+            const ws = await executionWorkspacesSvc.getById(existing.executionWorkspaceId);
+            return ws?.repoUrl ?? null;
+          } catch (err) {
+            logger.warn(
+              { err, issueId: existing.id, executionWorkspaceId: existing.executionWorkspaceId },
+              "closure-gate: failed to load execution workspace for repo URL",
+            );
+            return null;
+          }
+        };
+        const resolveLocalRepoCwd = async () => {
+          let executionWorkspaceId = existing.executionWorkspaceId;
+          if (existing.originKind === "stranded_issue_recovery" && existing.originId) {
+            const sourceIssue = await svc.getById(existing.originId);
+            executionWorkspaceId = sourceIssue?.executionWorkspaceId ?? executionWorkspaceId;
+          }
+          if (!executionWorkspaceId) return null;
+          try {
+            const ws = await executionWorkspacesSvc.getById(executionWorkspaceId);
+            const localPath = ws?.providerRef ?? ws?.cwd ?? null;
+            return typeof localPath === "string" && localPath.length > 0 ? localPath : null;
+          } catch (err) {
+            logger.warn(
+              { err, issueId: existing.id, executionWorkspaceId },
+              "closure-gate: failed to load execution workspace for local repo path",
+            );
+            return null;
+          }
+        };
+        const hasApprovedBoardOverride = async () => {
+          try {
+            const approvals = await issueApprovalsSvc.listApprovalsForIssue(existing.id);
+            return approvals.some(
+              (approval) =>
+                approval.type === "request_board_approval" && approval.status === "approved",
+            );
+          } catch (err) {
+            logger.warn(
+              { err, issueId: existing.id },
+              "closure-gate: failed to load approvals for CTO-Override board check",
+            );
+            return false;
+          }
+        };
+        const gateOutcome = await closureGateSvc.assertAllowed({
+          companyMode,
+          issueTitle: existing.title,
+          actor: { actorType: actor.actorType, agentId: actor.agentId ?? null },
+          commentBody: typeof commentBody === "string" ? commentBody : null,
+          fallbackCommentBody: gateFallbackCommentBody,
+          noCodeKindsResolver: () => gateCompany?.closureGateNoCodeKinds ?? [],
+          resolveRepoUrl,
+          resolveLocalRepoCwd,
+          hasApprovedBoardOverride,
+        });
+        throwIfClosureGateRejected(gateOutcome);
+      }
+
       if (explicitIssueSchemaBlocks !== undefined) {
         updateFields.schemaBlocks = await validateSchemaBlocks(
           db,

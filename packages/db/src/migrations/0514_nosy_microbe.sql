@@ -1,0 +1,2 @@
+ALTER TABLE "companies" ADD COLUMN "closure_gate_fix_sha" text DEFAULT 'off' NOT NULL;--> statement-breakpoint
+ALTER TABLE "companies" ADD COLUMN "closure_gate_no_code_kinds" text[] DEFAULT '{}' NOT NULL;

@@ -30,6 +30,14 @@ export const companies = pgTable(
     requireBoardApprovalForNewAgents: boolean("require_board_approval_for_new_agents")
       .notNull()
       .default(false),
+    // BTCAAAAA-41624 closure gate: `"off"` is a no-op, `"advisory"` warns and
+    // allows, `"enforce"` blocks agent done-transitions that lack a verifiable
+    // Fix-SHA. See doc/closure-gate.md.
+    closureGateFixSha: text("closure_gate_fix_sha").notNull().default("off"),
+    // Per-company no-code escape-hatch allowlist (kind tokens from
+    // @paperclipai/shared CLOSURE_GATE_KIND_TOKENS). Default-deny: an empty
+    // array lets no `Kind:` marker bypass Fix-SHA verification.
+    closureGateNoCodeKinds: text("closure_gate_no_code_kinds").array().notNull().default([]),
     interactionResolverGovernance: jsonb("interaction_resolver_governance")
       .$type<InteractionResolverGovernance>()
       .notNull()
