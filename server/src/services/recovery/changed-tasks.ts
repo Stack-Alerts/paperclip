@@ -20,6 +20,7 @@ export function changedTaskCondition(since: Date | SQL) {
     or exists (select 1 from issue_recovery_actions a where a.company_id = ${issues.companyId}
       and a.source_issue_id = ${issues.id} and a.updated_at >= ${at})
     or exists (select 1 from agent_wakeup_requests w where w.company_id = ${issues.companyId}
+      and w.status <> 'skipped'
       and (w.payload->>'issueId') = ${issues.id}::text and w.updated_at >= ${at})
     or exists (select 1 from issue_thread_interactions t where t.company_id = ${issues.companyId}
       and t.issue_id = ${issues.id} and t.updated_at >= ${at})

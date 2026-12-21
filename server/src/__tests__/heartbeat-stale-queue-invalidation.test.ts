@@ -1273,6 +1273,75 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
   });
 
+  it("records one budget-exhausted receipt per wake cause per day and resumes once the cap is raised", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent({
+      heartbeatConfig: {
+        maxDailyRuns: 1,
+      },
+    });
+    await db.insert(heartbeatRuns).values({
+      id: randomUUID(),
+      companyId,
+      agentId,
+      invocationSource: "on_demand",
+      triggerDetail: "manual",
+      status: "succeeded",
+      createdAt: new Date(),
+      startedAt: new Date(),
+      finishedAt: new Date(),
+      contextSnapshot: {},
+    });
+    const repairWake = {
+      source: "automation" as const,
+      triggerDetail: "system" as const,
+      reason: "issue_disposition_repair",
+      idempotencyKey: `issue_disposition_repair:${randomUUID()}:fingerprint:1`,
+    };
+
+    // A parked recovery task keeps asking to wake its capped agent. Only the
+    // first refusal is recorded; the retries add no rows and no work.
+    expect(await heartbeat.wakeup(agentId, repairWake)).toBeNull();
+    expect(await heartbeat.wakeup(agentId, repairWake)).toBeNull();
+    expect(await heartbeat.wakeup(agentId, repairWake)).toBeNull();
+    const listedWakeups = async () =>
+      db
+        .select({
+          status: agentWakeupRequests.status,
+          reason: agentWakeupRequests.reason,
+          idempotencyKey: agentWakeupRequests.idempotencyKey,
+        })
+        .from(agentWakeupRequests)
+        .where(eq(agentWakeupRequests.agentId, agentId));
+    expect(await listedWakeups()).toEqual([
+      expect.objectContaining({
+        status: "skipped",
+        reason: "heartbeat.daily_run_limit",
+        idempotencyKey: repairWake.idempotencyKey,
+      }),
+    ]);
+
+    // A different wake cause gets its own single budget-exhausted receipt.
+    const otherRepairWake = {
+      ...repairWake,
+      idempotencyKey: `issue_disposition_repair:${randomUUID()}:fingerprint:1`,
+    };
+    expect(await heartbeat.wakeup(agentId, otherRepairWake)).toBeNull();
+    expect(await heartbeat.wakeup(agentId, otherRepairWake)).toBeNull();
+    // A cause without an idempotency key is deduplicated by issue/source.
+    const manualWake = { source: "on_demand" as const, triggerDetail: "manual" as const };
+    expect(await heartbeat.wakeup(agentId, manualWake)).toBeNull();
+    expect(await heartbeat.wakeup(agentId, manualWake)).toBeNull();
+    expect(await listedWakeups()).toHaveLength(3);
+
+    // Restoring budget admission resumes normal wakes without a new UTC day.
+    await db
+      .update(agents)
+      .set({ runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1, maxDailyRuns: 2 } } })
+      .where(eq(agents.id, agentId));
+    const run = await heartbeat.wakeup(agentId, repairWake);
+    expect(run).not.toBeNull();
+  });
+
   it("counts started cancelled runs toward the per-agent daily run cap", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent({
       heartbeatConfig: {

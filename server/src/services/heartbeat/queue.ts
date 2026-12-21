@@ -526,6 +526,47 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     return write.updated ? write.run : null;
   }
 
+  /**
+   * A capped agent admits no run until the next UTC day, so at most one
+   * budget-exhausted receipt is recorded per wake cause per day. Recovery
+   * sweeps keep calling wakeup while their task is parked; appending a fresh
+   * skipped row for every attempt marks the task changed again and re-triggers
+   * the sweep in a tight loop (BTCAAAAA-42802).
+   */
+  async function shouldRecordDailyCapSkip(tx: Pick<Db, "select">, input: {
+    companyId: string;
+    agentId: string;
+    reason: string;
+    source: string;
+    issueId: string | null;
+    idempotencyKey: string | null;
+  }) {
+    const now = new Date();
+    const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const sameCause = input.idempotencyKey
+      ? eq(agentWakeupRequests.idempotencyKey, input.idempotencyKey)
+      : and(
+          isNull(agentWakeupRequests.idempotencyKey),
+          input.issueId
+            ? sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`
+            : sql`${agentWakeupRequests.payload}->>'issueId' is null`,
+          eq(agentWakeupRequests.source, input.source),
+        );
+    const [existing] = await tx
+      .select({ id: agentWakeupRequests.id })
+      .from(agentWakeupRequests)
+      .where(and(
+        eq(agentWakeupRequests.companyId, input.companyId),
+        eq(agentWakeupRequests.agentId, input.agentId),
+        eq(agentWakeupRequests.reason, input.reason),
+        eq(agentWakeupRequests.status, "skipped"),
+        gte(agentWakeupRequests.requestedAt, dayStart),
+        sameCause,
+      ))
+      .limit(1);
+    return !existing;
+  }
+
   async function cancelQueuedRunForHeartbeatDailyCap(
     run: typeof heartbeatRuns.$inferSelect,
     dailyCapBlock: NonNullable<
@@ -5185,28 +5226,37 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             }
             if (opts.idempotencyKey?.startsWith(CONVERSATION_COMMENT_KEY_PREFIX)) throw dailyLimitConversationRefusal(dailyCapBlock);
             const now = new Date();
-            await tx.insert(agentWakeupRequests).values({
-              ...durableReceiptFields,
+            if (await shouldRecordDailyCapSkip(tx, {
               companyId: agent.companyId,
               agentId,
-              source,
-              triggerDetail,
               reason: dailyCapBlock.reason,
-              payload: {
-                ...(payload ?? {}),
-                heartbeatSkip: {
-                  reason:
-                    "Per-agent heartbeat daily cap reached before adapter invocation.",
-                  observed: dailyCapBlock.observed,
-                  limit: dailyCapBlock.limit,
-                },
-              },
-              status: "skipped",
-              requestedByActorType: opts.requestedByActorType ?? null,
-              requestedByActorId: opts.requestedByActorId ?? null,
+              source,
+              issueId: issueId ?? null,
               idempotencyKey: opts.idempotencyKey ?? null,
-              finishedAt: now,
-            });
+            })) {
+              await tx.insert(agentWakeupRequests).values({
+                ...durableReceiptFields,
+                companyId: agent.companyId,
+                agentId,
+                source,
+                triggerDetail,
+                reason: dailyCapBlock.reason,
+                payload: {
+                  ...(payload ?? {}),
+                  heartbeatSkip: {
+                    reason:
+                      "Per-agent heartbeat daily cap reached before adapter invocation.",
+                    observed: dailyCapBlock.observed,
+                    limit: dailyCapBlock.limit,
+                  },
+                },
+                status: "skipped",
+                requestedByActorType: opts.requestedByActorType ?? null,
+                requestedByActorId: opts.requestedByActorId ?? null,
+                idempotencyKey: opts.idempotencyKey ?? null,
+                finishedAt: now,
+              });
+            }
             if (source === "timer") {
               await notifyDeliveryWork(tx, DELIVERY_QUEUES.agentTimers);
               await tx
@@ -5421,8 +5471,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
     const queuedRunId = randomUUID();
     const queueOutcome = await db.transaction(async (tx) => {
-      await notifyRunDispatch(tx, { companyId: agent.companyId, issueId: readNonEmptyString(enrichedContextSnapshot.issueId),
-        runId: readNonEmptyString(enrichedContextSnapshot.issueId) ? undefined : queuedRunId });
       await tx.execute(
         sql`select id from agents where id = ${agentId} and company_id = ${agent.companyId} for update`,
       );
@@ -5436,28 +5484,37 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       if (dailyCapBlock) {
         if (opts.idempotencyKey?.startsWith(CONVERSATION_COMMENT_KEY_PREFIX)) throw dailyLimitConversationRefusal(dailyCapBlock);
         const now = new Date();
-        await tx.insert(agentWakeupRequests).values({
-          ...durableReceiptFields,
+        if (await shouldRecordDailyCapSkip(tx, {
           companyId: agent.companyId,
           agentId,
-          source,
-          triggerDetail,
           reason: dailyCapBlock.reason,
-          payload: {
-            ...(payload ?? {}),
-            heartbeatSkip: {
-              reason:
-                "Per-agent heartbeat daily cap reached before adapter invocation.",
-              observed: dailyCapBlock.observed,
-              limit: dailyCapBlock.limit,
-            },
-          },
-          status: "skipped",
-          requestedByActorType: opts.requestedByActorType ?? null,
-          requestedByActorId: opts.requestedByActorId ?? null,
+          source,
+          issueId: issueId ?? null,
           idempotencyKey: opts.idempotencyKey ?? null,
-          finishedAt: now,
-        });
+        })) {
+          await tx.insert(agentWakeupRequests).values({
+            ...durableReceiptFields,
+            companyId: agent.companyId,
+            agentId,
+            source,
+            triggerDetail,
+            reason: dailyCapBlock.reason,
+            payload: {
+              ...(payload ?? {}),
+              heartbeatSkip: {
+                reason:
+                  "Per-agent heartbeat daily cap reached before adapter invocation.",
+                observed: dailyCapBlock.observed,
+                limit: dailyCapBlock.limit,
+              },
+            },
+            status: "skipped",
+            requestedByActorType: opts.requestedByActorType ?? null,
+            requestedByActorId: opts.requestedByActorId ?? null,
+            idempotencyKey: opts.idempotencyKey ?? null,
+            finishedAt: now,
+          });
+        }
         if (source === "timer") {
           await notifyDeliveryWork(tx, DELIVERY_QUEUES.agentTimers);
           await tx
@@ -5470,6 +5527,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         }
         return { kind: "skipped" as const };
       }
+
+      // Only an admitted wake changes dispatch or recovery state. Notifying
+      // here before the cap check re-triggered the very recovery sweep that
+      // called this wakeup while its agent was capped (BTCAAAAA-42802).
+      await notifyRunDispatch(tx, { companyId: agent.companyId, issueId: readNonEmptyString(enrichedContextSnapshot.issueId),
+        runId: readNonEmptyString(enrichedContextSnapshot.issueId) ? undefined : queuedRunId });
 
       const wakeupRequest = await tx
         .insert(agentWakeupRequests)
