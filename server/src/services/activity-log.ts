@@ -101,6 +101,11 @@ function readNonEmptyString(value: unknown) {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
+function normalizeActivityRunId(runId: string | null | undefined): string | null {
+  const normalized = readNonEmptyString(runId);
+  return normalized && isUuidLike(normalized) ? normalized : null;
+}
+
 export async function resolveResponsibleUserIdForActivity(db: Db, input: LogActivityInput) {
   if (input.responsibleUserIdOverride !== undefined) {
     return readNonEmptyString(input.responsibleUserIdOverride);
@@ -202,14 +207,15 @@ async function prepareActivityRow(
 async function notifyIssueActivitySideEffects(runner: Db, input: LogActivityInput) {
   if (input.entityType !== "issue") return;
   await notifyDeliveryWork(runner, DELIVERY_QUEUES.mcpEvents, `task:${input.entityId}`);
+  const runId = normalizeActivityRunId(input.runId);
   if (
-    input.runId &&
+    runId &&
     input.action === "issue.updated" &&
     ["done", "cancelled"].includes(String(input.details?.status))
   ) {
     await notifyActiveRunSilence(runner, {
       companyId: input.companyId,
-      runId: input.runId,
+      runId,
     });
   }
 }
@@ -219,6 +225,7 @@ function buildActivityPublication(
   redactedDetails: Record<string, unknown> | null,
   responsibleUserId: string | null,
 ): ActivityPublication {
+  const runId = normalizeActivityRunId(input.runId);
   const payload = {
     issueId: input.issueId ?? (input.entityType === "issue" ? input.entityId : null),
     actorType: input.actorType,
@@ -227,7 +234,7 @@ function buildActivityPublication(
     entityType: input.entityType,
     entityId: input.entityId,
     agentId: input.agentId ?? null,
-    runId: input.runId ?? null,
+    runId,
     responsibleUserId,
     details: redactedDetails,
   };
@@ -245,7 +252,7 @@ function buildActivityPublication(
         payload: {
           ...redactedDetails,
           agentId: input.agentId ?? null,
-          runId: input.runId ?? null,
+          runId,
           responsibleUserId,
         },
       }
@@ -271,7 +278,7 @@ function buildActivityLogRow(
     entityType: input.entityType,
     entityId: input.entityId,
     agentId: input.agentId ?? null,
-    runId: input.runId ?? null,
+    runId: normalizeActivityRunId(input.runId),
     responsibleUserId,
     details: redactedDetails,
   };

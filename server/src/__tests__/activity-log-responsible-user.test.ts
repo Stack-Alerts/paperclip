@@ -251,6 +251,55 @@ describeEmbeddedPostgres("logActivity responsible-user stamping", () => {
     expect(row?.responsibleUserId).toBe("key-user");
   });
 
+  it("nulls a non-UUID runId instead of writing it into activity_log.run_id", async () => {
+    const companyId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Non-UUID Activity Co",
+      issuePrefix: `N${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      defaultResponsibleUserId: "default-user",
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Comment activity issue",
+      status: "todo",
+      scope: "board",
+      responsibleUserId: "default-user",
+    });
+
+    const postCommitPublications: ActivityPublication[] = [];
+    await logActivity(db, activityInput({
+      companyId,
+      actorType: "agent",
+      actorId: "51201978591",
+      agentId: undefined,
+      runId: "51201978591",
+      entityType: "issue",
+      entityId: issueId,
+      issueId,
+      action: "issue.comment_added",
+      details: { commentId: randomUUID() },
+      responsibleUserIdOverride: "default-user",
+    }), postCommitPublications);
+
+    const rows = await db
+      .select({ runId: activityLog.runId, action: activityLog.action })
+      .from(activityLog)
+      .where(eq(activityLog.companyId, companyId));
+
+    expect(rows).toEqual([
+      expect.objectContaining({ action: "issue.comment_added", runId: null }),
+    ]);
+    expect(postCommitPublications).toHaveLength(1);
+    expect(postCommitPublications[0]).toMatchObject({
+      payload: { action: "issue.comment_added", runId: null },
+    });
+  });
+
   it("reuses a supplied redactor and skips nested savepoints when persistActivity runs inside a PgTransaction", async () => {
     const companyId = randomUUID();
     const issueId = randomUUID();
