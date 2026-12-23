@@ -16803,7 +16803,7 @@ export function issueRoutes(
       }
       await routinesSvc.syncRunStatusForIssue(issue.id);
 
-      if (actor.runId) {
+      if (actor.runId && isUuidLike(actor.runId)) {
         await heartbeat
           .reportRunActivity(actor.runId)
           .catch((err) =>
@@ -20847,7 +20847,7 @@ export function issueRoutes(
         actorType: actor.actorType,
         actorId: actor.actorId,
         agentId: actor.agentId,
-        runId: actor.runId,
+        runId: comment.createdByRunId,
         agentApiKeyId: actor.agentApiKeyId,
         responsibleUserIdOverride: authenticatedActorResponsibleUserId(req),
         action: "issue.comment_added",
@@ -20907,12 +20907,15 @@ export function issueRoutes(
       await externalObjectsSvc.syncCommentSafely(comment.id);
       const goalCommentSteered = await steerAutomaticGoalComment(currentIssue, actor, comment);
 
-      if (actor.runId) {
+      const commentRunId = comment.createdByRunId && isUuidLike(comment.createdByRunId)
+        ? comment.createdByRunId
+        : null;
+      if (commentRunId) {
         await heartbeat
-          .reportRunActivity(actor.runId)
+          .reportRunActivity(commentRunId)
           .catch((err) =>
             logger.warn(
-              { err, runId: actor.runId },
+              { err, runId: commentRunId },
               "failed to clear detached run warning after issue comment",
             ),
           );

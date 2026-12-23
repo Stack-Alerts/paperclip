@@ -59,6 +59,11 @@ function normalizeOptionalString(value: string | null | undefined) {
   return value?.trim() || null;
 }
 
+function normalizeRunIdHeader(value: string | null | undefined) {
+  const normalized = normalizeOptionalString(value);
+  return normalized && isUuidLike(normalized) ? normalized : undefined;
+}
+
 function invalidAgentTokenMessage(token: string) {
   try {
     const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as {
@@ -298,7 +303,15 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
       return;
     }
 
-    const runIdHeader = req.header("x-paperclip-run-id");
+    const rawRunIdHeader = req.header("x-paperclip-run-id");
+    const runIdHeader = normalizeOptionalString(rawRunIdHeader);
+    const validRunIdHeader = normalizeRunIdHeader(runIdHeader);
+    if (runIdHeader && !validRunIdHeader) {
+      logger.warn(
+        { method: req.method, url: req.originalUrl, runId: runIdHeader },
+        "dropping non-UUID X-Paperclip-Run-Id header",
+      );
+    }
 
     const authHeader = req.header("authorization");
     const hasBearerCredentials = /^bearer(?:\s|$)/i.test(authHeader ?? "");
@@ -310,7 +323,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
     // restricted to the unguessable public gateway path; all /api routes retain
     // the normal actor authentication path below.
     if (hasBearerCredentials && publicMcpGatewayProtocolPath.test(req.path)) {
-      if (runIdHeader) req.actor.runId = runIdHeader;
+      if (validRunIdHeader) req.actor.runId = validRunIdHeader;
       next();
       return;
     }
@@ -321,7 +334,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         if (cloudTenantActor) {
           req.actor = {
             ...cloudTenantActor,
-            runId: runIdHeader ?? undefined,
+            runId: validRunIdHeader,
           };
           next();
           return;
@@ -355,7 +368,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
             companyIds: memberships.map((row) => row.companyId),
             memberships,
             isInstanceAdmin: Boolean(roleRow),
-            runId: runIdHeader ?? undefined,
+            runId: validRunIdHeader,
             source: "session",
           };
           next();
@@ -366,7 +379,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         && !(await localBoundary?.grantsImplicitBoard(req.socket))) {
         req.actor = { type: "none", source: "none" };
       }
-      if (runIdHeader) req.actor.runId = runIdHeader;
+      if (validRunIdHeader) req.actor.runId = validRunIdHeader;
       next();
       return;
     }
@@ -405,7 +418,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
           keyCompanyId: boardKey.companyId ?? null,
           keyLockedProfile: boardKey.lockedProfile ?? null,
           keyScopes: boardKey.scopes ?? null,
-          runId: runIdHeader || undefined,
+          runId: validRunIdHeader,
           source: "board_key",
         };
         if (isCloudManagedInstance() && (!hasKeyRestriction && access.isInstanceAdmin || scopedCompanyIds.length)) {
@@ -591,7 +604,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         companyId: key.companyId,
         userId: responsibleUserId,
       }),
-      runId: runIdHeader || undefined,
+      runId: validRunIdHeader,
       source: "agent_key",
     };
     if (isCloudManagedInstance() && req.actor.onBehalfOfMemberships?.length) {
