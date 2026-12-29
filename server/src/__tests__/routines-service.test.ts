@@ -1113,6 +1113,131 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(routineIssues.map((issue) => issue.id)).toContain(run.linkedIssueId);
   });
 
+  // Injects a BEFORE INSERT trigger on `issues` that raises a real Postgres unique
+  // violation (SQLSTATE 23505, constraint name in the message) so routine dispatch
+  // conflict handling is exercised end to end without relying on pool-level timing.
+  //
+  // The "once" gate counts through a sequence: `nextval` survives transaction
+  // rollback by design, while a flag table updated inside the trigger would roll
+  // back with the very insert it sabotaged and never open the gate again.
+  async function installIssueInsertSabotage(fnName: string, constraintName: string, mode: "once" | "always") {
+    await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${fnName} ON issues`));
+    await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${fnName}()`));
+    await db.execute(sql.raw(`DROP SEQUENCE IF EXISTS ${fnName}_seq`));
+    await db.execute(sql.raw(`DROP TABLE IF EXISTS ${fnName}_state`));
+    await db.execute(sql.raw(`CREATE TABLE ${fnName}_state (id integer PRIMARY KEY DEFAULT 1, fired boolean NOT NULL DEFAULT FALSE)`));
+    if (mode === "once") {
+      await db.execute(sql.raw(`CREATE SEQUENCE ${fnName}_seq START 1`));
+    }
+    await db.execute(sql.raw(`CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.description LIKE '%PAPERCLIP_SABOTAGE%' AND (${mode === "once" ? `nextval('${fnName}_seq') <= 1` : "true"}) THEN
+          RAISE EXCEPTION 'duplicate key value violates unique constraint "${constraintName}"' USING ERRCODE = '23505';
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`));
+    await db.execute(sql.raw(`CREATE TRIGGER ${fnName} BEFORE INSERT ON issues FOR EACH ROW EXECUTE FUNCTION ${fnName}()`));
+  }
+
+  async function removeIssueInsertSabotage(fnName: string) {
+    await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${fnName} ON issues`));
+    await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${fnName}()`));
+    await db.execute(sql.raw(`DROP SEQUENCE IF EXISTS ${fnName}_seq`));
+    await db.execute(sql.raw(`DROP TABLE IF EXISTS ${fnName}_state`));
+  }
+
+  function sabotageRoutineInput(marker: string, agentId: string) {
+    return {
+      projectId: null as string | null,
+      goalId: null,
+      parentIssueId: null,
+      title: `${marker} routine`,
+      description: `PAPERCLIP_SABOTAGE body for ${marker}`,
+      assigneeAgentId: agentId,
+      priority: "medium" as const,
+      status: "active" as const,
+      concurrencyPolicy: "coalesce_if_active" as const,
+      catchUpPolicy: "skip_missed" as const,
+      variables: [],
+    };
+  }
+
+  it("retries routine issue creation after a transient identifier unique violation", async () => {
+    const f = await seedFixture();
+    const sabotageRoutine = await f.svc.create(f.companyId, sabotageRoutineInput("identifier-retry", f.agentId), {});
+    const fnName = "paperclip_test_sabotage_identifier_once";
+    await installIssueInsertSabotage(fnName, "issues_identifier_idx", "once");
+    try {
+      const run = await f.svc.runRoutine(sabotageRoutine.id, { source: "manual" });
+      expect(run.status).toBe("issue_created");
+      expect(run.linkedIssueId).not.toBeNull();
+      // The sequence consumed exactly one value for the sabotaged insert, proving
+      // the trigger fired and only the first attempt was rejected.
+      const seqRows = await db.execute<{ last_value: string }>(
+        sql`SELECT last_value FROM paperclip_test_sabotage_identifier_once_seq`,
+      );
+      expect(seqRows).toHaveLength(1);
+      expect(Number(seqRows[0]!.last_value)).toBe(2);
+    } finally {
+      await removeIssueInsertSabotage(fnName);
+    }
+  });
+
+  it("coalesces into an open routine execution issue when the insert conflicts on issues_open_routine_execution_uq", async () => {
+    const f = await seedFixture();
+    await db.update(routines)
+      .set({ description: "Run the frog routine with PAPERCLIP_SABOTAGE marker" })
+      .where(eq(routines.id, f.routine.id));
+    const finishedRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: finishedRunId,
+      companyId: f.companyId,
+      agentId: f.agentId,
+      status: "succeeded",
+    });
+    const blockingIssue = await f.issueSvc.create(f.companyId, {
+      title: "Prior routine execution",
+      description: "Its bound heartbeat run finished but the issue stayed open",
+      status: "todo",
+      priority: "medium",
+      assigneeAgentId: f.agentId,
+      originKind: "routine_execution",
+      originId: f.routine.id,
+      originRunId: finishedRunId,
+    });
+    await db.update(issues)
+      .set({ originFingerprint: "default", executionRunId: finishedRunId })
+      .where(eq(issues.id, blockingIssue.id));
+    const fnName = "paperclip_test_sabotage_open_uq";
+    await installIssueInsertSabotage(fnName, "issues_open_routine_execution_uq", "once");
+    try {
+      const run = await f.svc.runRoutine(f.routine.id, { source: "manual" });
+      expect(run.status).toBe("coalesced");
+      expect(run.linkedIssueId).toBe(blockingIssue.id);
+      const originIssues = await db.select({ id: issues.id }).from(issues)
+        .where(eq(issues.originId, f.routine.id));
+      expect(originIssues).toHaveLength(1);
+      expect(f.wakeups).toEqual([]);
+    } finally {
+      await removeIssueInsertSabotage(fnName);
+    }
+  });
+
+  it("records SQLSTATE and constraint name in failure_reason when routine issue creation is unrecoverable", async () => {
+    const f = await seedFixture();
+    const sabotageRoutine = await f.svc.create(f.companyId, sabotageRoutineInput("diagnostic-failure", f.agentId), {});
+    const fnName = "paperclip_test_sabotage_diagnostic_always";
+    await installIssueInsertSabotage(fnName, "issues_identifier_idx", "always");
+    try {
+      const run = await f.svc.runRoutine(sabotageRoutine.id, { source: "manual" });
+      expect(run.status).toBe("failed");
+      expect(run.failureReason ?? "").toContain("23505");
+      expect(run.failureReason ?? "").toContain("issues_identifier_idx");
+    } finally {
+      await removeIssueInsertSabotage(fnName);
+    }
+  });
+
   it("creates draft routines without a project or default assignee", async () => {
     const { companyId, svc } = await seedFixture();
 

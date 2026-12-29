@@ -7,6 +7,7 @@ import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notificatio
 import { verifyAppWebhook } from "./app-webhook.js";
 import { authenticateWebhookCreationRun, validateCreationRun } from "./task-creation-provenance.js";
 import crypto from "node:crypto";
+import { describeDatabaseViolation, isUniqueViolation } from "../db-errors.js";
 import { verifyFirefliesWebhook } from "./fireflies-webhook.js";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -97,6 +98,10 @@ import { planTriggerUpdate } from "./routine-trigger-update-plan.js";
 
 const OPEN_ISSUE_STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked"];
 const LIVE_HEARTBEAT_RUN_STATUSES = ["queued", "running", "scheduled_retry"];
+// Upper bound on routine issue-creation retries after a unique violation on the
+// company-scoped identifier. Allocation itself is serialized under the companies
+// row lock, so more attempts would only mask an allocator regression.
+const ROUTINE_ISSUE_CREATE_MAX_ATTEMPTS = 3;
 const TERMINAL_ISSUE_STATUSES = new Set(["done", "cancelled"]);
 const MAX_CATCH_UP_RUNS = 25;
 const MAX_ROUTINE_REVISIONS = 100;
@@ -1683,6 +1688,37 @@ export function routineService(
       .then((rows) => rows[0]?.issues ?? null);
   }
 
+  // Conflict-recovery lookup for insert failures against issues_open_routine_execution_uq.
+  // The partial index also covers open routine-execution rows whose bound heartbeat run has
+  // already finished, so recovery cannot reuse findLiveExecutionIssue (live runs only): it
+  // matches by origin identity plus fingerprint regardless of run liveness.
+  async function findOpenRoutineExecutionIssueByOrigin(
+    routine: typeof routines.$inferSelect,
+    executor: Db = db,
+    dispatchFingerprint?: string | null,
+    origin?: { kind: string; id: string | null; allowLegacyDefault?: boolean },
+  ) {
+    const fingerprintCondition = routineExecutionFingerprintCondition(dispatchFingerprint, origin?.allowLegacyDefault);
+    const originKind = origin?.kind ?? "routine_execution";
+    const originId = origin?.id ?? routine.id;
+    return executor
+      .select()
+      .from(issues)
+      .where(
+        and(
+          eq(issues.companyId, routine.companyId),
+          eq(issues.originKind, originKind),
+          eq(issues.originId, originId),
+          inArray(issues.status, OPEN_ISSUE_STATUSES),
+          visibleIssueCondition(),
+          ...(fingerprintCondition ? [fingerprintCondition] : []),
+        ),
+      )
+      .orderBy(desc(issues.updatedAt), desc(issues.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+  }
+
   async function finalizeRun(runId: string, patch: Partial<typeof routineRuns.$inferInsert>, executor: Db = db) {
     return finalizeRoutineRun(executor, runId, patch);
   }
@@ -2010,67 +2046,78 @@ export function routineService(
           return updated ?? createdRun;
         }
 
-        try {
-          createdIssue = await issueSvc.create(input.routine.companyId, {
-            projectId,
-            projectWorkspaceId,
-            goalId: input.routine.goalId,
-            parentId: input.routine.parentIssueId,
-            // A routine's parent is configured, not chosen per run. Human-configured
-            // routines keep any depth; agent-authored ones follow the agent limit.
-            parentDepthPolicy: input.routine.createdByAgentId ? "flatten" : "allow_nested",
-            title,
-            description,
-            status: "todo",
-            priority: input.routine.priority,
-            assigneeAgentId,
-            createdByAgentId: input.source === "manual" ? input.actor?.agentId ?? null : null,
-            createdByUserId: manualRunnerUserId,
-            responsibleUserId,
-            trustExplicitResponsibleUserId: true,
-            originKind: issueOriginKind,
-            originId: issueOriginId,
-            originRunId: createdRun.id,
-            originFingerprint: dispatchFingerprint,
-            billingCode: issueBillingCode,
-            executionWorkspaceId: input.executionWorkspaceId ?? null,
-            executionWorkspacePreference: input.executionWorkspacePreference ?? null,
-            executionWorkspaceSettings: input.executionWorkspaceSettings ?? null,
-          });
-        } catch (error) {
-          const isOpenExecutionConflict =
-            !!error &&
-            typeof error === "object" &&
-            "code" in error &&
-            (error as { code?: string }).code === "23505" &&
-            "constraint" in error &&
-            (error as { constraint?: string }).constraint === "issues_open_routine_execution_uq";
-          if (!isOpenExecutionConflict || input.routine.concurrencyPolicy === "always_enqueue") {
+        for (let createAttempt = 1; ; createAttempt += 1) {
+          try {
+            createdIssue = await issueSvc.create(input.routine.companyId, {
+              projectId,
+              projectWorkspaceId,
+              goalId: input.routine.goalId,
+              parentId: input.routine.parentIssueId,
+              // A routine's parent is configured, not chosen per run. Human-configured
+              // routines keep any depth; agent-authored ones follow the agent limit.
+              parentDepthPolicy: input.routine.createdByAgentId ? "flatten" : "allow_nested",
+              title,
+              description,
+              status: "todo",
+              priority: input.routine.priority,
+              assigneeAgentId,
+              createdByAgentId: input.source === "manual" ? input.actor?.agentId ?? null : null,
+              createdByUserId: manualRunnerUserId,
+              responsibleUserId,
+              trustExplicitResponsibleUserId: true,
+              originKind: issueOriginKind,
+              originId: issueOriginId,
+              originRunId: createdRun.id,
+              originFingerprint: dispatchFingerprint,
+              billingCode: issueBillingCode,
+              executionWorkspaceId: input.executionWorkspaceId ?? null,
+              executionWorkspacePreference: input.executionWorkspacePreference ?? null,
+              executionWorkspaceSettings: input.executionWorkspaceSettings ?? null,
+            });
+            break;
+          } catch (error) {
+            // Drizzle wraps driver failures in its own error, so the SQLSTATE and constraint
+            // name live only on `cause`; a top-level code/constraint check never matched. The
+            // open-routine-execution partial index also covers issues whose bound heartbeat
+            // run has finished (invisible to findLiveExecutionIssue), so conflict recovery
+            // looks the issue up by origin identity instead of live-run binding.
+            if (isUniqueViolation(error, "issues_open_routine_execution_uq") &&
+                input.routine.concurrencyPolicy !== "always_enqueue") {
+              const existingIssue = await findOpenRoutineExecutionIssueByOrigin(input.routine, txDb, dispatchFingerprint, {
+                kind: issueOriginKind,
+                id: issueOriginId,
+                allowLegacyDefault: !creationRunFingerprint,
+              });
+              if (!existingIssue) throw error;
+              const status = input.routine.concurrencyPolicy === "skip_if_active" ? "skipped" : "coalesced";
+              const updated = await finalizeRun(createdRun.id, {
+                status,
+                linkedIssueId: existingIssue.id,
+                coalescedIntoRunId: existingIssue.originRunId,
+                completedAt: triggeredAt,
+              }, txDb);
+              await updateRoutineTouchedState({
+                routineId: input.routine.id,
+                triggerId: input.trigger?.id ?? null,
+                triggeredAt,
+                status,
+                issueId: existingIssue.id,
+                nextRunAt,
+              }, txDb);
+              return updated ?? createdRun;
+            }
+
+            // A concurrent writer raced us to the same company-scoped identifier. Each
+            // retry re-runs the self-correcting greatest(counter, MAX)+1 allocation under
+            // the companies row lock, so the next attempt mints a fresh number instead of
+            // colliding again.
+            if (createAttempt < ROUTINE_ISSUE_CREATE_MAX_ATTEMPTS &&
+                isUniqueViolation(error, "issues_identifier_idx")) {
+              continue;
+            }
+
             throw error;
           }
-
-          const existingIssue = await findLiveExecutionIssue(input.routine, txDb, dispatchFingerprint, {
-            kind: issueOriginKind,
-            id: issueOriginId,
-            allowLegacyDefault: !creationRunFingerprint,
-          });
-          if (!existingIssue) throw error;
-          const status = input.routine.concurrencyPolicy === "skip_if_active" ? "skipped" : "coalesced";
-          const updated = await finalizeRun(createdRun.id, {
-            status,
-            linkedIssueId: existingIssue.id,
-            coalescedIntoRunId: existingIssue.originRunId,
-            completedAt: triggeredAt,
-          }, txDb);
-          await updateRoutineTouchedState({
-            routineId: input.routine.id,
-            triggerId: input.trigger?.id ?? null,
-            triggeredAt,
-            status,
-            issueId: existingIssue.id,
-            nextRunAt,
-          }, txDb);
-          return updated ?? createdRun;
         }
 
         // Keep the dispatch lock until the issue is linked to a queued heartbeat run.
@@ -2106,7 +2153,16 @@ export function routineService(
           await notifyStatusCardIssueChange(txDb, createdIssue.companyId);
           await txDb.delete(issues).where(eq(issues.id, createdIssue.id));
         }
-        const failureReason = error instanceof Error ? error.message : String(error);
+        // Drizzle's wrapper message is a full "Failed query" dump with the parameter list
+        // and no Postgres detail. Prepend the cause-chain SQLSTATE/constraint so routine_runs
+        // .failure_reason names the violated constraint without journal archaeology, and cap
+        // the wrapper slice so one failure cannot bloat the column with a 12k-character
+        // parameter dump. Non-database errors keep their full message.
+        const violation = describeDatabaseViolation(error);
+        const baseMessage = error instanceof Error ? error.message : String(error);
+        const failureReason = violation
+          ? `${violation.sqlState}${violation.constraintName ? ` on ${violation.constraintName}` : ""}: ${violation.message} | ${baseMessage.slice(0, 1536)}`
+          : baseMessage;
         const failed = await finalizeRun(createdRun.id, {
           status: "failed",
           failureReason,

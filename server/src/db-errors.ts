@@ -1,6 +1,8 @@
 const UNIQUE_VIOLATION = "23505";
 const FOREIGN_KEY_VIOLATION = "23503";
 const MAX_CAUSE_DEPTH = 4;
+const SQLSTATE_PATTERN = /^\d{2}[0-9A-Z]{3}$/;
+const MAX_VIOLATION_MESSAGE_CHARS = 400;
 
 /**
  * Recognizes a Postgres unique-constraint violation (SQLSTATE 23505).
@@ -49,4 +51,47 @@ export function isForeignKeyViolation(error: unknown): boolean {
     current = candidate.cause;
   }
   return false;
+}
+
+export interface DatabaseViolationSummary {
+  sqlState: string;
+  constraintName: string | null;
+  message: string;
+}
+
+/**
+ * Summarizes the Postgres portion of a failed query as a short, diagnosable
+ * description, or `null` when the cause chain carries no SQLSTATE.
+ *
+ * Drizzle wraps driver failures in its own `Failed query: <sql> params: <dump>`
+ * error whose message holds the full parameter dump but no SQLSTATE or constraint
+ * name — those live on the first object in the cause chain that has a five-character
+ * SQLSTATE code. The constraint name is not always a field (postgres.js puts it under
+ * `constraint`, node-postgres under `constraint_name`), so callers get whatever is
+ * present plus the truncated driver message, which normally names the constraint too.
+ */
+export function describeDatabaseViolation(error: unknown): DatabaseViolationSummary | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current && typeof current === "object"; depth += 1) {
+    const candidate = current as {
+      code?: unknown;
+      constraint?: unknown;
+      constraint_name?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (typeof candidate.code === "string" && SQLSTATE_PATTERN.test(candidate.code)) {
+      const constraintValue = candidate.constraint ?? candidate.constraint_name;
+      const message = typeof candidate.message === "string" ? candidate.message.trim() : "";
+      return {
+        sqlState: candidate.code,
+        constraintName: typeof constraintValue === "string" && constraintValue.length > 0 ? constraintValue : null,
+        message: message.length > MAX_VIOLATION_MESSAGE_CHARS
+          ? `${message.slice(0, MAX_VIOLATION_MESSAGE_CHARS)}…`
+          : message,
+      };
+    }
+    current = candidate.cause;
+  }
+  return null;
 }
